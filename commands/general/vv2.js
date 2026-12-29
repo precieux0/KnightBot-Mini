@@ -5,12 +5,31 @@
 
 const { unwrapViewOnce, logNoKey, NO_KEY_TEXT, getViewOnceMedia } = require('../../utils/viewOnce');
 
-function dmJid(extra, msg) {
-  let jid = extra?.sender || msg.key.participant || msg.key.remoteJid || '';
-  if (String(jid).endsWith('@g.us')) {
-    jid = msg.key.participant || '';
+// Accept only individual WhatsApp accounts, never groups or broadcasts.
+function privateJid(value) {
+  const jid = String(value || '')
+    .replace(/:\d+@/, '@')
+    .replace(/@c\.us$/, '@s.whatsapp.net');
+  return /^\d+@(?:s\.whatsapp\.net|lid|hosted|hosted\.lid)$/.test(jid) ? jid : '';
+}
+
+function dmJid(sock, msg) {
+  const key = msg.key || {};
+  let candidates;
+
+  if (key.fromMe) {
+    // A command sent from the linked account must go to its own chat,
+    // not to the contact in remoteJid or an economy-normalized sender.
+    candidates = [sock.user?.id, sock.user?.lid];
+  } else if (String(key.remoteJid).endsWith('@g.us')) {
+    // Use the author of the command, never the quoted message's author.
+    candidates = [key.participantAlt, key.participant, key.senderPn, key.senderLid];
+  } else {
+    // In a direct message received by the bot, the sender is already the DM.
+    candidates = [key.remoteJid, key.remoteJidAlt];
   }
-  return String(jid).replace(/:\d+@/, '@');
+
+  return candidates.map(privateJid).find(Boolean) || '';
 }
 
 module.exports = {
@@ -19,7 +38,7 @@ module.exports = {
   description: 'Reveal a view-once message into your DM',
   usage: '.vv2 (reply to view-once message)',
 
-  async execute(sock, msg, args, extra) {
+  async execute(sock, msg, args) {
     const chatId = msg.key.remoteJid;
     const fail = (text) => sock.sendMessage(chatId, { text }, { quoted: msg });
 
@@ -50,8 +69,8 @@ module.exports = {
 
       const { actualMsg, mtype: quotedType } = unwrapViewOnce(quotedMsg);
 
-      const dest = dmJid(extra, msg);
-      if (!dest || dest.endsWith('@g.us') || dest.endsWith('@broadcast')) {
+      const dest = dmJid(sock, msg);
+      if (!dest) {
         return fail('❌ Could not find your DM.');
       }
 
